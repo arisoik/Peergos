@@ -376,7 +376,7 @@ public abstract class UserTests {
         http.dhtClient.getSecretLink(once.toLink(context.signer.publicKeyHash)).join();
         refusedQuickly(http, once.toLink(context.signer.publicKeyHash), SecretLink.USED_UP);
 
-        LinkProperties expired = context.createSecretLink(path, false, Optional.of(LocalDateTime.now().minusMinutes(1)), Optional.empty(), "", false).join();
+        LinkProperties expired = context.createSecretLink(path, false, Optional.of(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1)), Optional.empty(), "", false).join();
         refusedQuickly(http, expired.toLink(context.signer.publicKeyHash), SecretLink.EXPIRED);
 
         LinkProperties deleted = context.createSecretLink(path, false, Optional.empty(), Optional.empty(), "", false).join();
@@ -394,6 +394,35 @@ public abstract class UserTests {
             Assert.assertTrue("Refused for another reason: " + e.getMessage(), SecretLink.isRefused(Exceptions.getRootCause(e)));
             Assert.assertTrue(URLDecoder.decode(Exceptions.getRootCause(e).getMessage(), Charsets.UTF_8).contains(reason));
             Assert.assertTrue("A refusal took " + took + "ms, as if it were retried", took < 5_000);
+        }
+    }
+
+    /** A link's expiry is in UTC, as clients set it, so it ends at the same moment whatever zone the server is in */
+    @Test
+    public void aLinkExpiresAtTheSameMomentInEveryTimeZone() {
+        String username = generateUsername();
+        UserContext context = PeergosNetworkUtils.ensureSignedUp(username, "password", network, crypto);
+        context.getUserRoot().join().mkdir("dated", network, false, context.mirrorBatId(), crypto).join();
+        String path = username + "/dated";
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        SecretLink live = context.createSecretLink(path, false, Optional.of(now.plusHours(1)), Optional.empty(), "", false)
+                .join().toLink(context.signer.publicKeyHash);
+        SecretLink ended = context.createSecretLink(path, false, Optional.of(now.minusHours(1)), Optional.empty(), "", false)
+                .join().toLink(context.signer.publicKeyHash);
+        TimeZone zone = TimeZone.getDefault();
+        try {
+            for (String id : List.of("Pacific/Kiritimati", "Etc/GMT+12")) { // UTC+14 and UTC-12
+                TimeZone.setDefault(TimeZone.getTimeZone(id));
+                Assert.assertNotNull(id, network.getSecretLink(live).join());
+                try {
+                    network.getSecretLink(ended).join();
+                    Assert.fail("An expired link opened in " + id);
+                } catch (RuntimeException e) {
+                    Assert.assertTrue(id + ": " + e.getMessage(), Exceptions.getRootCause(e).getMessage().contains(SecretLink.EXPIRED));
+                }
+            }
+        } finally {
+            TimeZone.setDefault(zone);
         }
     }
 
