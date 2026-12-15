@@ -1341,7 +1341,15 @@ public class RamUserTests extends UserTests {
         cli.mv(CLI.fromLine("mv " + home + "/b2.txt " + home + "/b3.txt"));
         cli.mv(CLI.fromLine("mv " + home + "/c.txt " + home + "/sub/c2.txt"));
         // and so did cd, after which every relative path carried the drive
+        java.lang.reflect.Method complete = CLI.class.getDeclaredMethod("remoteFilesLsFiles", String.class, boolean.class);
+        complete.setAccessible(true);
+        Object atHome = complete.invoke(cli, "", false);
+        System.err.println("PROBE completion at home: " + atHome);
+        Assert.assertTrue(String.valueOf(atHome), ((List<?>) atHome).contains("sub"));
         cli.cd(CLI.fromLine("cd sub"));
+        Object inSub = complete.invoke(cli, "c", false);
+        System.err.println("PROBE completion in sub of c: " + inSub);
+        Assert.assertEquals(List.of("c2.txt"), inSub);
         cli.rm(CLI.fromLine("rm c2.txt"));
         cli.mv(CLI.fromLine("mv ../d.txt " + home + "/sub/d.txt"));
 
