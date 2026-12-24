@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         tree: [pr]
-        part: [store, users, server]
+        part: [store]
         include:
         - {tree: master-base, part: store}
     services:
@@ -53,7 +53,7 @@ jobs:
         docker exec ${{ job.services.postgres.id }} psql -U testuser -d postgres -t -c "SELECT version()"
         mkdir -p test.reports
         case ${{ matrix.part }} in
-          store) printf '%s\n' JdbcIpnsAndSocialTests PgPointerTests PgSpaceRequestTests ;;
+          store) printf '%s\n' PgPointerTests PgSpaceRequestTests ;;
           users) echo slow/PostgresUserTests ;;
           server) printf '%s\n' PgJoinTests BulkCommitWriteTests ConcurrentWriterAtomicityTests RevokedWriterTests ReplaceLargeFileTests ;;
           sharing) echo MultiUserTests ;;

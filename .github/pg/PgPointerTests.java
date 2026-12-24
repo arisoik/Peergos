@@ -175,6 +175,47 @@ public class PgPointerTests {
         Assert.assertEquals(want, stored);
     }
 
+    /** Measured only: how often Postgres refuses one of many overlapping updates of different writers, and which statement */
+    @Test
+    public void overlappingWritersManyTimes() throws Exception {
+        int threads = 16, each = 150, rounds = 40;
+        AtomicInteger single = new AtomicInteger(), create = new AtomicInteger(), batch = new AtomicInteger(), badRounds = new AtomicInteger();
+        for (int round = 0; round < rounds; round++) {
+            setup();
+            int before = single.get() + create.get() + batch.get();
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            List<Future<?>> all = new ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                boolean one = t % 2 == 0;
+                all.add(pool.submit(() -> {
+                    PublicKeyHash a = key(), b = key();
+                    Optional<byte[]> now = Optional.empty();
+                    for (int i = 0; i < each; i++) {
+                        byte[] v = value(i);
+                        boolean ok;
+                        try {
+                            ok = one ? db.setPointer(a, now, v).join() :
+                                    db.setPointers(List.of(now, now), List.of(new SignedPointerUpdate(a, v), new SignedPointerUpdate(b, v))).join();
+                        } catch (CompletionException e) {
+                            ok = false;
+                        }
+                        if (ok)
+                            now = Optional.of(v);
+                        else
+                            (one ? now.isPresent() ? single : create : batch).incrementAndGet();
+                    }
+                }));
+            }
+            for (Future<?> f : all)
+                f.get();
+            pool.shutdown();
+            if (single.get() + create.get() + batch.get() > before)
+                badRounds.incrementAndGet();
+        }
+        System.out.println("MEASURED overlapping, " + rounds + " new databases: " + threads * each * rounds + " updates, refused: "
+                + batch + " batches, " + single + " single updates, " + create + " single creations, in " + badRounds + " databases");
+    }
+
     /** Devices saving to the same writer from the same old value: one may win. Measured, for old and new alike */
     @Test
     public void sameWriterRace() throws Exception {
