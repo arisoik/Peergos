@@ -10,9 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         tree: [pr]
-        part: [store]
-        include:
-        - {tree: master-base, part: store}
+        part: [store, users, server, sharing]
     services:
       postgres:
         image: postgres:17
@@ -55,7 +53,7 @@ jobs:
         case ${{ matrix.part }} in
           store) printf '%s\n' PgPointerTests PgSpaceRequestTests ;;
           users) echo slow/PostgresUserTests ;;
-          server) printf '%s\n' PgJoinTests BulkCommitWriteTests ConcurrentWriterAtomicityTests RevokedWriterTests ReplaceLargeFileTests ;;
+          server) printf '%s\n' PgJoinTests BulkCommitWriteTests ServerRefusalTests ConcurrentWriterAtomicityTests RevokedWriterTests ReplaceLargeFileTests ;;
           sharing) echo MultiUserTests ;;
         esac > mine.txt
         mapfile -t classes < mine.txt
