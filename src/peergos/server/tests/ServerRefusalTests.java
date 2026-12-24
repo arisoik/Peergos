@@ -69,7 +69,7 @@ public class ServerRefusalTests {
 
     @Test
     public void absentChampRoot() {
-        refusal = new IllegalStateException("Champ root not present: " + hash);
+        refusal = new IllegalStateException("Champ root not present locally: " + hash);
         Assert.assertEquals(refusal.getMessage(), refused(storage.getChampLookup(key, hash,
                 List.of(new ChunkMirrorCap(new byte[32], Optional.empty())), Optional.empty())).getMessage());
     }
