@@ -8,7 +8,7 @@ cp "$here/PgTestDb.java" "$T/PgTestDb.java"
 : > pg-classes.txt
 
 # the pointer store's own tests, as they are in the PR, for every tree: the server's pool instead of an in-memory SQLite
-cp "$here/../../$T/JdbcIpnsAndSocialTests.java" "$here/PgPointerTests.java" "$here/PgJoinTests.java" "$T/"
+cp "$here/../../$T/JdbcIpnsAndSocialTests.java" "$here/PgPointerTests.java" "$here/PgSpaceRequestTests.java" "$here/PgJoinTests.java" "$T/"
 f="$T/JdbcIpnsAndSocialTests.java"
 sed -i \
     -e 's/new Sqlite\.UncloseableConnection(Sqlite\.build(":memory:"))/PgTestDb.fresh()/' \
@@ -23,7 +23,7 @@ sed -i 's/public void overlappingUpdatesAreCommitted()/@org.junit.Ignore public 
 if grep -q -E 'Sqlite\.build|SqliteCommands' "$f"; then
     echo "NOT PATCHED:"; grep -n -E 'Sqlite\.build|SqliteCommands' "$f"; exit 1
 fi
-printf '%s\n' JdbcIpnsAndSocialTests PgPointerTests PgJoinTests >> pg-classes.txt
+printf '%s\n' JdbcIpnsAndSocialTests PgPointerTests PgSpaceRequestTests PgJoinTests >> pg-classes.txt
 
 # server tests: a normal (non PKI) node with every database on Postgres, using a PKI node on SQLite; Main is not changed
 for c in BulkCommitWriteTests ConcurrentWriterAtomicityTests RevokedWriterTests ReplaceLargeFileTests MultiUserTests slow/PostgresUserTests; do
