@@ -348,6 +348,28 @@ public class BulkCommitWriteTests {
         service.storage.closeTransaction(owner, theirs).join();
     }
 
+    /** A writer that has been removed meanwhile leaves nothing to merge a save with, so it fails as the lost CAS it is */
+    @Test
+    public void aSaveToARemovedWriterIsALostCas() {
+        UserContext user = ensureSignedUp(generateUsername(random), generatePassword(), network, crypto);
+        PointerCasException removed = new PointerCasException(MaybeMultihash.empty(), Optional.empty(), MaybeMultihash.empty());
+        ContentAddressedStorage refusing = new CountingStorage(service.storage) {
+            @Override
+            public CompletableFuture<List<Cid>> bulkCommit(PublicKeyHash owner, BulkCommit commit) {
+                return Futures.errored(removed);
+            }
+        };
+        NetworkAccess refused = NetworkAccess.buildBuffered(refusing, service.bats, service.coreNode, service.account,
+                pointers, 0, service.social, service.controller, service.usage, service.serverMessages,
+                crypto.hasher, Arrays.asList("peergos"), false);
+        try {
+            user.getUserRoot().join().mkdir("adir", refused, false, user.mirrorBatId(), crypto).join();
+            Assert.fail("A save to a removed writer landed");
+        } catch (CompletionException lost) {
+            Assert.assertSame(removed, Exceptions.getRootCause(lost));
+        }
+    }
+
     /** A refused commit takes back what it registered last first, so a writer it named under two parents stays
      *  provisional until it is forgotten: no other update of that writer can land while it is being taken back. */
     @Test
