@@ -124,8 +124,16 @@ public class PgPointerTests {
                     Optional<byte[]> now = Optional.empty();
                     for (int i = 0; i < each; i++) {
                         byte[] v = value(i);
-                        boolean ok = single ? db.setPointer(a, now, v).join() :
-                                db.setPointers(List.of(now, now), List.of(new SignedPointerUpdate(a, v), new SignedPointerUpdate(b, v))).join();
+                        boolean ok;
+                        try {
+                            ok = single ? db.setPointer(a, now, v).join() :
+                                    db.setPointers(List.of(now, now), List.of(new SignedPointerUpdate(a, v), new SignedPointerUpdate(b, v))).join();
+                        } catch (CompletionException e) {
+                            // Postgres refuses some transactions that overlap: an error, so nothing may be stored
+                            if (! String.valueOf(e.getMessage()).contains("could not serialize"))
+                                throw e;
+                            ok = false;
+                        }
                         if (! ok) {
                             refused.incrementAndGet();
                             continue;
@@ -144,7 +152,8 @@ public class PgPointerTests {
         }
         PgTestDb.cutAll();
         System.out.println("MEASURED overlapping: " + threads * each + " updates, " + refused + " refused");
-        Assert.assertEquals(want, committed());
+        Map<String, String> stored = committed();
+        Assert.assertEquals(want, stored);
     }
 
     /** Devices saving to the same writer from the same old value: one may win. Measured, for old and new alike */

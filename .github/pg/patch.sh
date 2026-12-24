@@ -18,6 +18,8 @@ sed -i \
     -e 's/new JdbcIpnsAndSocial(() -> conn, new SqliteCommands())/new JdbcIpnsAndSocial(PgTestDb.pool(), new PostgresCommands())/' \
     -e 's/new SqliteCommands()/new PostgresCommands()/' \
     "$f"
+# on Postgres some overlapping updates are refused, so PgPointerTests.overlappingWritersAreCommitted does this one there
+sed -i 's/public void overlappingUpdatesAreCommitted()/@org.junit.Ignore public void overlappingUpdatesAreCommitted()/' "$f"
 if grep -q -E 'Sqlite\.build|SqliteCommands' "$f"; then
     echo "NOT PATCHED:"; grep -n -E 'Sqlite\.build|SqliteCommands' "$f"; exit 1
 fi

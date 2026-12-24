@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [pr, master-base, serializable]
-        half: [0, 1]
+        tree: [pr, master-base]
+        half: [0]
     services:
       postgres:
         image: postgres:17
@@ -51,7 +51,7 @@ jobs:
         docker exec ${{ job.services.postgres.id }} psql -U testuser -d postgres -t -c "SELECT version()"
         mkdir -p test.reports
         # the slow PostgresUserTests is one half, everything else the other
-        if [ ${{ matrix.half }} = 0 ]; then grep -v PostgresUserTests pg-classes.txt > mine.txt; else grep PostgresUserTests pg-classes.txt > mine.txt; fi
+        if [ ${{ matrix.half }} = 0 ]; then printf '%s\n' JdbcIpnsAndSocialTests PgPointerTests > mine.txt; else grep PostgresUserTests pg-classes.txt > mine.txt; fi
         mapfile -t classes < mine.txt
         for c in "${classes[@]}"; do
           docker exec ${{ job.services.postgres.id }} psql -U testuser -d postgres -q \

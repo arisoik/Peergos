@@ -94,7 +94,7 @@ public class PgTestDb {
             if (pool != null)
                 pool.close();
             pool = null;
-            if (direct == null) {
+            if (direct == null || ! direct.isValid(5)) {
                 PGSimpleDataSource ds = new PGSimpleDataSource();
                 ds.setServerNames(new String[] {"localhost"});
                 ds.setDatabaseName("peergostest");
