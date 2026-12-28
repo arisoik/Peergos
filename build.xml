@@ -156,7 +156,7 @@
 	param="test.source.absolute">
       <path>
 	<fileset dir="${test.sources}">
-	  <include name="peergos/server/tests/*.java"/>
+	  <includesfile name="ci/part.txt"/>
 	</fileset>
       </path>
       <sequential>
