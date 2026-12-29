@@ -1577,9 +1577,13 @@ public class Main extends Builder {
                     Optional<ProxySelector> proxy = ProxyChooser.build(args);
                     // A server that had to fall back is still ours, so look on both ports before starting another
                     List<Integer> candidates = port == FALLBACK_PORT ? List.of(port) : List.of(port, FALLBACK_PORT);
+                    Path peergosDir = args.getPeergosDir();
+                    List<Integer> ours = candidates.stream().filter(p -> LocalApiAuth.isOurs(p, peergosDir)).collect(Collectors.toList());
                     Optional<Integer> running = Optional.empty();
-                    for (int candidate : candidates) {
-                        if (isRunningSameVersion(args.with("port", candidate + ""), candidate, proxy)) {
+                    // An older version can't prove it is ours, and is stopped if it is another version. That sends it
+                    // the token in our file, so only while that token is from an older version too.
+                    for (int candidate : ours.isEmpty() && LocalApiAuth.isFromOlderVersion(peergosDir) ? candidates : ours) {
+                        if (isRunningSameVersion(args.with("port", candidate + ""), candidate, proxy) && ! ours.isEmpty()) {
                             running = Optional.of(candidate);
                             break;
                         }

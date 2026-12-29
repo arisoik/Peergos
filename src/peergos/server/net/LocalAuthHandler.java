@@ -41,6 +41,8 @@ public class LocalAuthHandler implements HttpHandler {
                     return;
                 }
                 reply(exchange, auth.launchUrl(localPort));
+            } else if (action.equals("prove")) {
+                reply(exchange, auth.proof(params.get("nonce").get(0), localPort));
             } else
                 HttpUtil.replyErrorWithCode(exchange, 404, "Unknown action");
         } catch (Exception e) {
