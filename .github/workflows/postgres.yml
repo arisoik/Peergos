@@ -1,0 +1,89 @@
+name: Postgres gc tests
+
+on: [push]
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tree: pr-1704, part: stopped}
+          - {tree: with-fix, part: stopped}
+          - {tree: with-fix, part: gc}
+          - {tree: with-fix, part: client}
+          - {tree: with-fix, part: server}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: peergostest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U testuser -d peergostest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        path: harness
+    - uses: actions/checkout@v4
+      with:
+        path: tree
+        ref: ${{ matrix.tree == 'pr-1704' && 'd7664c327dfd83924ddf763443a3d0b9b26bb8a9' || github.sha }}
+        fetch-depth: ${{ matrix.tree == 'with-fix' && 1 || 0 }}
+    - name: Set up JDK
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 25
+    - name: Point the tests at Postgres
+      working-directory: tree
+      run: python3 ../harness/.github/pg/patch.py
+    - name: Build
+      working-directory: tree
+      run: ant -noinput -buildfile build.xml dist
+    - name: Run tests on Postgres
+      working-directory: tree
+      shell: bash
+      env:
+        GC_TEST_PG: "1"
+        GC_TEST_MILLIS: "90000"
+      run: |
+        mkdir -p test.reports
+        case ${{ matrix.part }} in
+          gc) printf '%s\n' GCConcurrentWriteTests GCTests linux/S3MirrorGcTests GcStressTests ;;
+          stopped) echo StoppedGcTests ;;
+          stress) printf '%s\n' GCTests GcStressTests ;;
+          client) echo GcClientTests ;;
+          server) printf '%s\n' BulkCommitWriteTests ConcurrentWriterAtomicityTests RevokedWriterTests ReplaceLargeFileTests ;;
+        esac > mine.txt
+        mapfile -t classes < mine.txt
+        for c in "${classes[@]}"; do
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d postgres -q \
+            -c "DROP DATABASE IF EXISTS peergostest WITH (FORCE)" -c "CREATE DATABASE peergostest"
+          echo "::group::$c"
+          ant -noinput -buildfile build.xml execute.test "-Dtest.source.absolute=$PWD/src/peergos/server/tests/$c.java" < /dev/null || true
+          echo "::endgroup::"
+          docker exec ${{ job.services.postgres.id }} psql -U testuser -d peergostest -t -A -c \
+            "SELECT 'left in Postgres after $c: marks=' || (SELECT count(*) FROM gc_deleting) || ' transactions=' || (SELECT count(*) FROM transactions) || ' collecting=' || (SELECT count(*) FROM gc_collecting)" || true
+        done
+        bad=0
+        python3 ../harness/.github/pg/summary.py mine.txt test.reports > summary.txt || bad=$?
+        { grep -h -o 'MEASURED.*' test.reports/*.xml || true; cat summary.txt; } > all.txt
+        cat all.txt
+        while read -r l; do echo "::notice title=${{ matrix.tree }} ${{ matrix.part }}::$l"; done < all.txt
+        exit $bad
+    - name: Upload test reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: postgres-reports-${{ matrix.tree }}-${{ matrix.part }}
+        path: tree/test.reports/**
+        if-no-files-found: ignore
