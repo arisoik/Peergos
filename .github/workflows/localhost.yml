@@ -1,0 +1,78 @@
+name: Localhost
+# Test only, never merged: how binding both addresses of localhost behaves on each system
+on: [push]
+jobs:
+  localhost:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        code: [new, master]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 20
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 25
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Who gets a port
+      if: matrix.code == 'new'
+      timeout-minutes: 6
+      working-directory: ci
+      run: |
+        javac Ours.java
+        python -u probe.py
+    - name: Take master's code
+      if: always() && matrix.code == 'master'
+      shell: bash
+      run: |
+        git rm -q src/peergos/server/tests/LocalhostTests.java
+        git checkout 19226a5af -- src
+    - name: The drive test on every system
+      if: always()
+      run: python ci/patch_test.py
+    - name: Windows' own drive client
+      if: always() && runner.os == 'Windows'
+      continue-on-error: true
+      timeout-minutes: 10
+      shell: powershell
+      run: |
+        Install-WindowsFeature WebDAV-Redirector | Format-List
+        Get-Service WebClient, MRxDAV -ErrorAction Continue | Format-List Name, Status
+        Set-Service WebClient -StartupType Manual
+        Start-Service WebClient
+        Get-Service WebClient | Format-List Name, Status
+    - name: Fuse and gvfs
+      if: always() && runner.os == 'Linux'
+      run: |
+        sudo apt-get update -q
+        sudo apt install -y libfuse2 gvfs gvfs-backends gvfs-fuse dbus-x11
+        mkdir -p /run/user/$(id -u)
+        eval $(dbus-launch --sh-syntax)
+        echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> $GITHUB_ENV
+        gvfsd &
+        sleep 1
+        gvfsd-fuse /run/user/$(id -u)/gvfs &
+        sleep 2
+    - name: Build
+      if: always()
+      run: ant -noinput -buildfile build.xml dist
+    - name: Tests that open local servers
+      if: always()
+      shell: bash
+      run: |
+        S=:; [ "$RUNNER_OS" = Windows ] && S=';'
+        code=0
+        for t in LocalhostTests WebdavTests CalDavTests CardDavTests; do
+          [ -f src/peergos/server/tests/$t.java ] || { echo "no $t"; continue; }
+          java -Xmx3g -Djava.library.path=native-lib --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -cp "build${S}lib/*${S}lib-build/*" org.junit.runner.JUnitCore peergos.server.tests.$t > $t.log 2>&1 || { code=1; tail -c 6000 $t.log; }
+          echo "== $t"; grep -aE '^(OK|Tests run|[0-9]+\) )' $t.log || tail -5 $t.log
+          grep -aE 'MOUNTED|  sees|  NETSTAT' $t.log || true
+        done
+        exit $code
