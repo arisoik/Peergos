@@ -2593,6 +2593,7 @@ public class PeergosNetworkUtils {
 
         Optional<FileWrapper> dir = friend.getByPath(dirToShare1).join();
         Assert.assertTrue(dir.isPresent());
+        AbsoluteCapability captured = dir.get().getPointer().capability;
 
         Optional<FileWrapper> home = friend.getByPath(PathUtil.get(sharer.username)).join();
         Assert.assertTrue(home.isPresent());
@@ -2608,6 +2609,7 @@ public class PeergosNetworkUtils {
 
         Optional<FileWrapper> dir2 = friend.getByPath(dirToShare1).join();
         Assert.assertTrue(dir2.isEmpty());
+        Assert.assertTrue(friend.network.clear().getFile(captured, sharer.username).join().isEmpty());
 
         // new friends
         List<UserContext> newFriends = getUserContextsForNode(network, random, 1, Arrays.asList(password, password));
@@ -2649,12 +2651,14 @@ public class PeergosNetworkUtils {
 
         Optional<FileWrapper> dir = friend.getByPath(dirToShare1).join();
         Assert.assertTrue(dir.isPresent());
+        AbsoluteCapability captured = dir.get().getPointer().capability;
 
         // remove friend, which should rotate all keys of things shared with the friends group
         sharer.removeFollower(friend.username).join();
 
         Optional<FileWrapper> dir2 = friend.getByPath(dirToShare1).join();
         Assert.assertTrue(dir2.isEmpty());
+        Assert.assertTrue(friend.network.clear().getFile(captured, sharer.username).join().isEmpty());
     }
 
     /** Something published stays reachable when somebody loses access to it, or to a folder above it */

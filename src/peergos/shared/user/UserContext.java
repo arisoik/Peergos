@@ -2860,6 +2860,13 @@ public class UserContext {
 
     /** What a link holds now, read from the champ rather than the server so an expired link can still be read */
     private CompletableFuture<List<LinkMember>> linkMembers(LinkProperties props, Snapshot in) {
+        // pins nothing, so what the link leads to is read as it was last committed
+        return linkMembersInOrder(props, in, new Snapshot(Collections.emptyMap(), true))
+                .thenApply(members -> members.stream().flatMap(Optional::stream).collect(Collectors.toList()));
+    }
+
+    /** @param files the state to look for the items in */
+    private CompletableFuture<List<Optional<LinkMember>>> linkMembersInOrder(LinkProperties props, Snapshot in, Snapshot files) {
         PublicKeyHash id = signer.publicKeyHash;
         SecretLink link = props.toLink(id);
         return in.withWriter(id, id, network)
@@ -2871,12 +2878,12 @@ public class UserContext {
                         Futures.of(Collections.<AbsoluteCapability>emptyList()) :
                         target.get().decrypt(link.labelString(), props.linkPassword + props.userPassword, crypto))
                 .thenCompose(caps -> Futures.combineAllInOrder(caps.stream()
-                        .map(cap -> NetworkAccess.retrieveEntryPoint(new EntryPoint(cap, username), network)
-                                .thenApply(r -> Optional.of(new LinkMember(r.getPath(), cap.isWritable())))
+                        .map(cap -> network.getFile(new EntryPoint(cap, username), files)
+                                .thenCompose(file -> file.get().getPath(network))
+                                .thenApply(path -> Optional.of(new LinkMember(path, cap.isWritable())))
                                 // a member that has since been deleted has no keys left to rotate
                                 .exceptionally(t -> Optional.empty()))
-                        .collect(Collectors.toList())))
-                .thenApply(members -> members.stream().flatMap(Optional::stream).collect(Collectors.toList()));
+                        .collect(Collectors.toList())));
     }
 
     /**
@@ -4668,7 +4675,7 @@ public class UserContext {
                     .thenCompose(parent -> rotateAllKeys(toUnshare, parent.get(), false, toUnshare.version, c)
                             .thenCompose(markedDirty -> {
                                 return sharedWithCache.removeSharedWith(SharedWithCache.Access.READ, path, readersToRemove, markedDirty, c, network)
-                                        .thenCompose(s2 -> reSendAllSharesAndLinksRecursive(path, s2, c))
+                                        .thenCompose(s2 -> reSendAllSharesAndLinksRecursive(path, Optional.of(toUnshare.version), s2, c))
                                         .thenCompose(s3 -> updatePublishedCaps(path, s3, c));
                             }));
         });
@@ -4719,7 +4726,7 @@ public class UserContext {
                                 .thenCompose(s2 ->
                                         sharedWithCache.removeSharedWith(SharedWithCache.Access.WRITE,
                                                 path, writersToRemove, s2, c, network))
-                                        .thenCompose(s3 -> reSendAllSharesAndLinksRecursive(path, s3, c))
+                                        .thenCompose(s3 -> reSendAllSharesAndLinksRecursive(path, Optional.of(toUnshare.version), s3, c))
                                         .thenCompose(s4 -> updatePublishedCaps(path, s4, c)))
                                 .thenCompose(res -> carryOverWriterQuotas(quotas, rotatedSigners)
                                         .thenApply(x -> res)));
@@ -4921,6 +4928,12 @@ public class UserContext {
     }
 
     public CompletableFuture<Snapshot> reSendAllSharesAndLinksRecursive(Path start, Snapshot in, Committer c) {
+        return reSendAllSharesAndLinksRecursive(start, Optional.empty(), in, c);
+    }
+
+    /** @param before the state before the keys changed, in which a link still leads to what it holds. Left out where our
+     *                records are ahead of the link, as after a move. */
+    private CompletableFuture<Snapshot> reSendAllSharesAndLinksRecursive(Path start, Optional<Snapshot> before, Snapshot in, Committer c) {
         return sharedWithCache.getAllDescendantShares(start, in)
                 .thenCompose(toReshare -> (toReshare.isEmpty() ?
                         Futures.of(Collections.<String>emptySet()) :
@@ -4930,7 +4943,10 @@ public class UserContext {
                         (s, e) -> reshare(e.getKey(), e.getValue(), recipients, s, c),
                         (a, b) -> b))
                         .thenCompose(s2 -> Futures.reduceAll(linksByLabel(toReshare).values(), s2,
-                                (s, link) -> updateSecretLinkAgain(link.left, link.right, s, c),
+                                (s, link) -> (before.isEmpty() ?
+                                        Futures.of(new Pair<>(s, link.right)) :
+                                        withCurrentPaths(link.left, link.right, before.get(), s, c))
+                                        .thenCompose(now -> updateSecretLinkAgain(link.left, now.right, now.left, c)),
                                 (a, b) -> b)));
     }
 
@@ -5013,6 +5029,25 @@ public class UserContext {
                         Futures.of(in) :
                         Futures.asyncExceptionally(() -> updateSecretLink(path, props.withExisting(current), in, c),
                                 t -> updateLinkWithoutGoneItems(path, props.withExisting(current), t, in, c)));
+    }
+
+    /** A link's records can still have the path something had before it was renamed, but the link itself leads to it.
+     *  Its records at the paths it leaves go, or they would stay there. */
+    private CompletableFuture<Pair<Snapshot, LinkProperties>> withCurrentPaths(String path, LinkProperties link, Snapshot before, Snapshot in, Committer c) {
+        List<LinkMember> recorded = link.members.isEmpty() ?
+                Collections.singletonList(new LinkMember(path, link.isLinkWritable)) :
+                link.members;
+        return linkMembersInOrder(link, in, before.asReadOnly()).thenCompose(now -> {
+            if (now.size() != recorded.size())
+                return Futures.of(new Pair<>(in, link));
+            List<LinkMember> current = IntStream.range(0, now.size())
+                    .mapToObj(i -> now.get(i).orElse(recorded.get(i)))
+                    .collect(Collectors.toList());
+            return Futures.reduceAll(recorded.stream().filter(m -> ! current.contains(m)), in,
+                            (s, m) -> sharedWithCache.removeSecretLink(PathUtil.get(m.path), link.label, s, c, network),
+                            (a, b) -> b)
+                    .thenApply(s -> new Pair<>(s, link.withMembers(current)));
+        });
     }
 
     /** As unlessGone, but a link can hold several items: whoever has it keeps those that are left */
@@ -6021,7 +6056,7 @@ public class UserContext {
         // revoking their access re-shares with everyone else, which fails for a stale group member
         return getFollowerRoots(false)
                 .thenCompose(dirs -> removeGroupMembersWithoutSharingDirs(dirs.keySet()))
-                .thenCompose(x -> completeFollowerRemoval(usernameToRemove)) // in case an earlier removal was interrupted
+                .thenCompose(x -> completeFollowerRemoval(usernameToRemove, true)) // in case an earlier removal was interrupted
                 .thenCompose(x -> getSharingFolder())
                 .thenCompose(sharing -> sharing.getChild(usernameToRemove, crypto.hasher, network)
                         .thenCompose(dir -> dir.isEmpty() ?
@@ -6029,16 +6064,19 @@ public class UserContext {
                                 dir.get().rename(REMOVING_FOLLOWER_PREFIX + usernameToRemove, sharing,
                                         PathUtil.get(username, SHARED_DIR_NAME, usernameToRemove), this)
                                         .thenApply(y -> true)))
-                .thenCompose(x -> completeFollowerRemoval(usernameToRemove));
+                .thenCompose(x -> completeFollowerRemoval(usernameToRemove, false));
     }
 
-    private CompletableFuture<Boolean> completeFollowerRemoval(String usernameToRemove) {
+    private CompletableFuture<Boolean> completeFollowerRemoval(String usernameToRemove, boolean wasInterrupted) {
         String hiddenName = REMOVING_FOLLOWER_PREFIX + usernameToRemove;
         Path hiddenDir = PathUtil.get(this.username, SHARED_DIR_NAME, hiddenName);
         return getByPath(hiddenDir)
                 .thenCompose(dirOpt -> dirOpt.isEmpty() ?
                         Futures.of(true) :
-                        unshareItemsInSharingFolder(hiddenName, usernameToRemove) // revoke access to everything ever shared with this user!
+                        recordEverybody()
+                                .thenCompose(x -> unshareItemsInSharingFolder(hiddenName, usernameToRemove)) // revoke access to everything ever shared with this user!
+                                // we can't tell any more which groups they had been taken out of by then
+                                .thenCompose(x -> wasInterrupted ? unshareAllGroupItems(usernameToRemove) : Futures.of(true))
                                 .thenCompose(x -> getSharingFolder())
                                 .thenCompose(sharing -> getByPath(hiddenDir)
                                         .thenCompose(dir -> dir.get().remove(sharing, hiddenDir, this)))
@@ -6049,6 +6087,13 @@ public class UserContext {
                 .thenCompose(isFollower -> isFollower ?
                         Futures.of(true) :
                         removeFromAllGroups(usernameToRemove));
+    }
+
+    private CompletableFuture<Boolean> unshareAllGroupItems(String usernameToRevoke) {
+        return getGroupNameMappings()
+                .thenCompose(groups -> Futures.reduceAll(groups.uidToGroupName.keySet(), true,
+                        (b, uid) -> unshareItemsInSharingFolder(uid, usernameToRevoke),
+                        (a, b) -> a && b));
     }
 
     /** Remove them from every group they are in, built in or not. */
@@ -6074,7 +6119,7 @@ public class UserContext {
                                 .map(n -> n.substring(REMOVING_FOLLOWER_PREFIX.length()))
                                 .collect(Collectors.toList()),
                         true,
-                        (b, name) -> completeFollowerRemoval(name),
+                        (b, name) -> completeFollowerRemoval(name, true),
                         (a, b) -> a && b))
                 .thenCompose(done -> getFollowerRoots(false)).thenCompose(dirs ->
                 getGroupUid(SocialState.FOLLOWERS_GROUP_NAME).thenCompose(followersUid ->
@@ -6226,24 +6271,63 @@ public class UserContext {
                 .thenCompose(opt -> {
                     if (opt.isEmpty())
                         return Futures.of(true);
+                    // both are read first, as a capability to something no longer opens once that has new keys
                     return CapabilityStore.loadReadAccessSharingLinksFromIndex(null, opt.get(), null,
                             network, crypto, 0, false, false)
-                            .thenCompose(readCaps -> revokeAllReadCaps(readCaps.getRetrievedCapabilities(), usernameToRevoke))
-                            .thenCompose(x -> CapabilityStore.loadWriteAccessSharingLinksFromIndex(null, opt.get(), null,
+                            .thenCompose(readCaps -> CapabilityStore.loadWriteAccessSharingLinksFromIndex(null, opt.get(), null,
                                     network, crypto, 0, false, false)
-                                    .thenCompose(writeCaps -> revokeAllWriteCaps(writeCaps.getRetrievedCapabilities(), usernameToRevoke)));
+                                    .thenCompose(writeCaps -> revokeAllWriteCaps(writeCaps.getRetrievedCapabilities(), usernameToRevoke))
+                                    .thenCompose(x -> revokeAllReadCaps(readCaps.getRetrievedCapabilities(), usernameToRevoke)));
                 });
     }
 
+    private Stream<Path> ownItems(CapabilitiesFromUser caps) {
+        return caps.getRetrievedCapabilities().stream()
+                .filter(r -> r.cap.owner.equals(signer.publicKeyHash))
+                .map(r -> PathUtil.getUntrimmed(r.path));
+    }
+
+    /** Whoever stays is sent the new keys by our record of who has what, and renaming a folder used to leave the
+     *  records of what is in it behind. So put everybody back into the record of whatever their own capabilities open. */
+    private CompletableFuture<Boolean> recordEverybody() {
+        return getSharingFolder()
+                .thenCompose(sharing -> sharing.getChildren(crypto.hasher, network))
+                .thenCompose(dirs -> Futures.reduceAll(dirs.stream().filter(d -> d.isDirectory() && ! d.getName().startsWith(REMOVING_FOLLOWER_PREFIX)), true,
+                        (b, dir) -> CapabilityStore.loadReadAccessSharingLinksFromIndex(null, dir, null, network, crypto, 0, false, false)
+                                .thenCompose(caps -> record(dir.getName(), SharedWithCache.Access.READ, caps))
+                                .thenCompose(x -> CapabilityStore.loadWriteAccessSharingLinksFromIndex(null, dir, null, network, crypto, 0, false, false))
+                                .thenCompose(caps -> record(dir.getName(), SharedWithCache.Access.WRITE, caps)),
+                        (a, b) -> a && b));
+    }
+
+    private CompletableFuture<Boolean> record(String name, SharedWithCache.Access access, CapabilitiesFromUser caps) {
+        return getUserRoot().thenCompose(home -> Futures.combineAllInOrder(ownItems(caps).map(p -> sharedWithCache.getSharedWith(p, home.version)
+                        .thenApply(s -> (access == SharedWithCache.Access.READ ? s.readAccess : s.writeAccess).contains(name)))
+                        .collect(Collectors.toList()))
+                .thenCompose(recorded -> ! recorded.contains(false) ?
+                        Futures.of(true) :
+                        network.synchronizer.applyComplexUpdate(signer.publicKeyHash, home.signingPair(),
+                                (s, c) -> Futures.reduceAll(ownItems(caps), s,
+                                        (v, p) -> sharedWithCache.addSharedWith(access, p, Collections.singleton(name), v, c, network),
+                                        (a, b) -> b))
+                                .thenApply(x -> true)));
+    }
+
     private CompletableFuture<Boolean> revokeAllReadCaps(List<CapabilityWithPath> caps, String usernameToRevoke) {
-        return Futures.reduceAll(caps, true,
-                (b, c) -> unShareReadAccess(PathUtil.get(c.path), usernameToRevoke),
+        String sharingDir = "/" + username + "/" + SHARED_DIR_NAME + "/";
+        // a friend's file that we passed on isn't ours to give new keys
+        return Futures.reduceAll(caps.stream().filter(c -> c.cap.owner.equals(signer.publicKeyHash)), true,
+                (b, c) -> unShareReadAccess(PathUtil.getUntrimmed(c.path), usernameToRevoke)
+                        // this takes them out of a group, and what was shared with the group needs new keys too
+                        .thenCompose(x -> c.path.startsWith(sharingDir) ?
+                                unshareItemsInSharingFolder(c.path.substring(sharingDir.length()), usernameToRevoke) :
+                                Futures.of(x)),
                 (a, b) -> a && b);
     }
 
     private CompletableFuture<Boolean> revokeAllWriteCaps(List<CapabilityWithPath> caps, String usernameToRevoke) {
         return Futures.reduceAll(caps, true,
-                (b, c) -> unShareWriteAccess(PathUtil.get(c.path), usernameToRevoke),
+                (b, c) -> unShareWriteAccess(PathUtil.getUntrimmed(c.path), usernameToRevoke),
                 (a, b) -> a && b);
     }
 
