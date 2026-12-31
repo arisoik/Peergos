@@ -1,0 +1,13 @@
+#!/usr/bin/expect -f
+# mount_webdav takes no password in its address, and no plain http with -s: asks for both as a person would type them
+set timeout 25
+set mp [lindex $argv end]
+regexp {http://([^:]+):([^@]+)@(.*)} [lindex $argv end-1] -> u p rest
+spawn /sbin/mount_webdav -i -v Peergos "http://$rest/" $mp
+expect {
+  -nocase "username*:" { send "$u\r"; exp_continue }
+  -nocase "password*:" { send "$p\r"; exp_continue }
+  eof
+}
+lassign [wait] a b c code
+exit $code
