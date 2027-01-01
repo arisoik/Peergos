@@ -1,0 +1,22 @@
+name: Flush probe
+on: [push]
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 25
+    - name: Measure
+      shell: bash
+      run: |
+        df -h . "$RUNNER_TEMP" || true
+        java -XshowSettings:properties -version 2>&1 | grep tmpdir
+        if [ "$RUNNER_OS" = "Windows" ]; then java FlushBench.java "$LOCALAPPDATA\\Temp" "$RUNNER_TEMP"; else java FlushBench.java /tmp "$RUNNER_TEMP"; fi
